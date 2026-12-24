@@ -1,6 +1,8 @@
 # EdgeRail for Trackpad
 
-Turns the edges and corners of a Windows precision trackpad into controls.
+Windows 11 trackpad gestures for your precision touchpad: EdgeRail turns the edges and corners of the trackpad into controls for volume, brightness, scrolling and app switching.
+
+It is for people on Windows 11 with a precision trackpad, on x64 or ARM64 (Snapdragon) PCs.
 
 ![The app wheel](docs/app-wheel.png)
 
@@ -56,6 +58,11 @@ dotnet build -c Debug
 
 Then run `EdgeRail.exe --selftest report.txt` from the `bin\Debug` folder. It takes about 30 seconds, opens a few test
 windows, and nudges the volume and brightness before putting them back.
+
+## Like it?
+
+If EdgeRail is useful to you, a star on the repo helps other people find it.
+Feedback, bug reports and ideas are welcome on [GitHub Issues](https://github.com/muchkurisrivardhan/EdgeRail-for-Trackpad/issues).
 
 ## Privacy
 
