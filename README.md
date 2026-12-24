@@ -20,17 +20,33 @@ Turns the edges and corners of a Windows precision trackpad into controls.
 
 ![Settings](docs/settings.png)
 
-## Run it
+## Get it
 
-You need Windows 11, a precision trackpad and the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0).
+Download the zip for your PC from the [latest release](https://github.com/muchkurisrivardhan/EdgeRail-for-Trackpad/releases/latest),
+unzip it into a folder of its own and open `EdgeRail.exe`. Nothing else needs installing.
 
-```powershell
-dotnet publish -c Release -o app
-app\EdgeRail.exe
-```
+- **windows-x64:** most PCs, with an Intel or AMD processor
+- **windows-arm64:** Snapdragon PCs, such as the Surface Laptop 7
+
+You need Windows 11 and a precision trackpad. The program is not signed, so Windows may warn you the first time.
+There is no Linux or Mac version: the trackpad, volume, brightness and window controls are all Windows features.
 
 It lives in the system tray. Double-click the icon for settings, which are kept in `settings.json` beside the program.
 Brightness works on built-in screens only.
+
+## Build it
+
+With the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0):
+
+```powershell
+dotnet publish -c Release -o app
+```
+
+For a single file that runs without .NET installed, use `win-arm64` or `win-x64`:
+
+```powershell
+dotnet publish -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=none -o out
+```
 
 ## Test it
 
