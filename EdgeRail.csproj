@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows10.0.22621.0</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <UseWPF>true</UseWPF>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <ApplicationIcon>EdgeRail.ico</ApplicationIcon>
+    <Optimize>true</Optimize> <!-- also for Debug, which runs thousands of letter checks -->
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <NoWarn>$(NoWarn);WPF0001</NoWarn>
+    <Product>EdgeRail for Trackpad</Product>
+    <AssemblyTitle>EdgeRail for Trackpad</AssemblyTitle>
+    <Description>Turns the edges and corners of a precision touchpad into controls.</Description>
+    <Version>1.0.0</Version>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Remove="app\**" />
+    <Compile Remove="tests\**" Condition="'$(Configuration)' != 'Debug'" />
+    <Using Include="System.IO" />
+    <PackageReference Include="System.Management" Version="10.0.0" />
+  </ItemGroup>
+</Project>

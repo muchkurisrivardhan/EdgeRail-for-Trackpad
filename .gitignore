@@ -1,0 +1,7 @@
+bin/
+obj/
+.vs/
+# The installed copy and personal settings
+app/
+settings.json
+settings.json.damaged
