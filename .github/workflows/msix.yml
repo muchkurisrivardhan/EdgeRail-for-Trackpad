@@ -1,0 +1,78 @@
+# Build an UNSIGNED .msix for Microsoft Store submission.
+#
+# The Store re-signs the package with Microsoft's own certificate after it passes
+# certification, so an unsigned package is exactly what you upload — do NOT sign it
+# yourself and do NOT buy a certificate. See STORE.md for the full submission flow.
+#
+# Trigger: manually (Actions tab -> "Run workflow") or automatically on a v* tag.
+# Output: one .msix per architecture, uploaded as a build artifact (never auto-submitted).
+name: msix
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+jobs:
+  msix:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, arm64]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Publish (self-contained, ${{ matrix.arch }})
+        shell: pwsh
+        run: |
+          dotnet publish EdgeRail.csproj -c Release -r win-${{ matrix.arch }} --self-contained `
+            -p:PublishSingleFile=false -o stage/app -nologo
+          if ($LASTEXITCODE) { throw 'dotnet publish failed' }
+
+      - name: Stage package layout
+        shell: pwsh
+        run: |
+          Copy-Item packaging/AppxManifest.xml stage/app/AppxManifest.xml
+          Copy-Item packaging/Images stage/app/Images -Recurse -Force
+
+          # Version: from a v* tag (x.y.z -> x.y.z.0), else keep the manifest default.
+          $ref = '${{ github.ref }}'
+          if ($ref -like 'refs/tags/v*') {
+            $v = $ref.Substring('refs/tags/v'.Length)
+            $parts = $v.Split('.')
+            while ($parts.Count -lt 4) { $parts += '0' }
+            $ver = ($parts[0..3] -join '.')
+          } else { $ver = $null }
+
+          $manifest = 'stage/app/AppxManifest.xml'
+          $xml = Get-Content $manifest -Raw
+          $xml = $xml -replace 'ProcessorArchitecture="x64"', 'ProcessorArchitecture="${{ matrix.arch }}"'
+          if ($ver) { $xml = $xml -replace 'Version="[0-9.]+"', "Version=`"$ver`"" }
+          Set-Content $manifest $xml -Encoding utf8
+          Write-Host "---- staged manifest Identity ----"
+          Select-String -Path $manifest -Pattern 'ProcessorArchitecture|Version=' | ForEach-Object { $_.Line.Trim() }
+
+      - name: Pack MSIX (makeappx)
+        shell: pwsh
+        run: |
+          $sdk = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin' -Directory |
+            Where-Object { Test-Path (Join-Path $_.FullName 'x64\makeappx.exe') } |
+            Sort-Object Name -Descending | Select-Object -First 1
+          if (-not $sdk) { throw 'makeappx.exe not found in Windows SDK' }
+          $makeappx = Join-Path $sdk.FullName 'x64\makeappx.exe'
+          New-Item -ItemType Directory -Force -Path out | Out-Null
+          $out = "out/EdgeRail-${{ matrix.arch }}.msix"
+          & $makeappx pack /d stage/app /p $out /o
+          if ($LASTEXITCODE) { throw 'makeappx pack failed' }
+          Write-Host "Built $out (UNSIGNED — correct for Store submission)"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: EdgeRail-msix-${{ matrix.arch }}
+          path: out/*.msix
+          if-no-files-found: error
