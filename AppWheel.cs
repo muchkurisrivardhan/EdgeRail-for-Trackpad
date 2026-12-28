@@ -16,12 +16,11 @@ public sealed class AppWheel : FloatingForm
 {
     const double Step = 0.10;                  // of the pad, to move on by one app
     const int MostSegments = 10, PageSize = 8; // with more apps than fit, they are shown a page at a time
-    const int LimitMs = 10000;                 // closes if the finger stops this long
     const double FadeMs = 110;
     const int Span = 500;
     const float Middle = Span / 2f, Outer = 238, Inner = 116, Hub = 108, Gap = 6;
 
-    readonly System.Windows.Forms.Timer _fade = new() { Interval = 15 }, _limit = new() { Interval = LimitMs };
+    readonly System.Windows.Forms.Timer _fade = new() { Interval = 15 }, _limit = new(); // closes if the finger stops for the chosen time
     readonly Dictionary<IntPtr, OpenWindow> _known = [];
     readonly Dictionary<(Bitmap, int), Bitmap> _scaled = [];
     List<OpenWindow> _windows = [];
@@ -32,6 +31,7 @@ public sealed class AppWheel : FloatingForm
     int _index, _previous;
     long _changedAt;
     bool _open;
+    float _scale = 1;
     int _loads;
 
     public AppWheel()
@@ -65,7 +65,8 @@ public sealed class AppWheel : FloatingForm
         foreach (var w in _windows) _known[w.Handle] = w;
 
         var area = UseCursorMonitor();
-        int size = (int)(Span * DpiScale);
+        _scale = ScaleToFit(area, Span, Span);
+        int size = (int)(Span * _scale);
         Size = new Size(size, size);
         Location = new Point(area.X + (area.Width - size) / 2, area.Y + (area.Height - size) / 2);
         if (_surface?.Size != size) { _surface?.Dispose(); _surface = new Surface(size); }
@@ -74,6 +75,7 @@ public sealed class AppWheel : FloatingForm
         Paint(true);
         Show();
         _limit.Stop();
+        _limit.Interval = Settings.Current.WaitMs;
         _limit.Start();
         LoadIcons();
         return true;
@@ -146,10 +148,10 @@ public sealed class AppWheel : FloatingForm
         return path;
     }
 
-    static Color Plate => Look.Dark ? Color.FromArgb(150, 8, 11, 16) : Color.FromArgb(150, 205, 210, 218);
-    static Color Face => Look.Dark ? Color.FromArgb(238, 27, 33, 43) : Color.FromArgb(242, 246, 248, 251);
-    static Color HubFace => Look.Dark ? Color.FromArgb(248, 15, 19, 27) : Color.FromArgb(250, 255, 255, 255);
-    static Color Line => Look.Dark ? Color.FromArgb(90, 110, 124, 146) : Color.FromArgb(110, 150, 160, 175);
+    static Color Plate => Look.Contrast ? Color.Black : Look.Dark ? Color.FromArgb(150, 8, 11, 16) : Color.FromArgb(150, 205, 210, 218);
+    static Color Face => Look.Contrast ? Color.Black : Look.Dark ? Color.FromArgb(238, 27, 33, 43) : Color.FromArgb(242, 246, 248, 251);
+    static Color HubFace => Look.Contrast ? Color.Black : Look.Dark ? Color.FromArgb(248, 15, 19, 27) : Color.FromArgb(250, 255, 255, 255);
+    static Color Line => Look.Contrast ? Color.FromArgb(220, 220, 220) : Look.Dark ? Color.FromArgb(90, 110, 124, 146) : Color.FromArgb(110, 150, 160, 175);
 
     static void Quality(Graphics g, float scale)
     {
@@ -175,7 +177,7 @@ public sealed class AppWheel : FloatingForm
         }
         using var g = Graphics.FromImage(_blank);
         g.Clear(Color.Transparent);
-        Quality(g, DpiScale);
+        Quality(g, _scale);
         using (var plate = new SolidBrush(Plate)) g.FillEllipse(plate, Middle - Outer - 5, Middle - Outer - 5, Outer * 2 + 10, Outer * 2 + 10);
         using var face = new SolidBrush(Face);
         using var line = new Pen(Line, 1) { LineJoin = LineJoin.Round };
@@ -192,7 +194,7 @@ public sealed class AppWheel : FloatingForm
         full.CompositingMode = CompositingMode.SourceCopy;
         full.DrawImageUnscaled(_blank, 0, 0);
         full.CompositingMode = CompositingMode.SourceOver;
-        Quality(full, DpiScale);
+        Quality(full, _scale);
         for (int i = 0; i < Segments; i++) DrawApp(full, i, null, 0);
     }
 
@@ -214,7 +216,7 @@ public sealed class AppWheel : FloatingForm
         DrawIcon(g, w, new PointF(at.X, top + tile / 2), 38);
 
         float width = LabelWidth;
-        var fore = strength > 0 ? Mix(Look.Dim, Look.Fore, strength) : Look.Dark ? Color.FromArgb(200, 206, 216) : Color.FromArgb(70, 76, 86);
+        var fore = strength > 0 ? Mix(Look.Dim, Look.Fore, strength) : Look.Contrast ? Look.Fore : Look.Dark ? Color.FromArgb(200, 206, 216) : Color.FromArgb(70, 76, 86);
         // Two windows of the same app are told apart by their titles.
         string name = NameOf(w);
         if (_windows.Any(o => o != w && NameOf(o) == name)) name = w.Title;
@@ -269,7 +271,7 @@ public sealed class AppWheel : FloatingForm
         g.CompositingMode = CompositingMode.SourceCopy;
         g.DrawImageUnscaled(_ring, 0, 0);
         g.CompositingMode = CompositingMode.SourceOver;
-        Quality(g, DpiScale);
+        Quality(g, _scale);
         _lit.Clear();
         _lit.Add(now);
         if (leaving && t < 1) { Highlight(g, before, 1 - t); _lit.Add(before); }
@@ -279,7 +281,7 @@ public sealed class AppWheel : FloatingForm
         _surface.Show(Handle, Location, dirty);
     }
 
-    Rectangle Pixels(RectangleF r) => Rectangle.Round(new RectangleF(r.X * DpiScale, r.Y * DpiScale, r.Width * DpiScale, r.Height * DpiScale));
+    Rectangle Pixels(RectangleF r) => Rectangle.Round(new RectangleF(r.X * _scale, r.Y * _scale, r.Width * _scale, r.Height * _scale));
 
     Rectangle Area(int segment)
     {
@@ -335,7 +337,7 @@ public sealed class AppWheel : FloatingForm
 
     void DrawIcon(Graphics g, OpenWindow w, PointF middle, float size)
     {
-        int pixels = (int)Math.Round(size * DpiScale);
+        int pixels = (int)Math.Round(size * _scale);
         if (w.Icon is not { } icon)
         {
             // Until the icon arrives: the first letter.
@@ -354,7 +356,7 @@ public sealed class AppWheel : FloatingForm
         // Copied pixel for pixel, so it stays sharp and cheap.
         var state = g.Save();
         g.ResetTransform();
-        g.DrawImageUnscaled(ready, (int)Math.Round(middle.X * DpiScale - pixels / 2f), (int)Math.Round(middle.Y * DpiScale - pixels / 2f));
+        g.DrawImageUnscaled(ready, (int)Math.Round(middle.X * _scale - pixels / 2f), (int)Math.Round(middle.Y * _scale - pixels / 2f));
         g.Restore(state);
     }
 

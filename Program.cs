@@ -17,7 +17,7 @@ static class Program
         bool welcome = Settings.FirstRun;
         Settings.Current = Settings.Load();
         var app = new TrayApp(show);
-        if (welcome) app.OpenSettings();
+        if (welcome) app.OpenGuide();
         Application.Run(app);
         return 0;
     }
@@ -34,7 +34,8 @@ sealed class TrayApp : ApplicationContext
     readonly NotifyIcon _tray;
     readonly System.Windows.Forms.Timer _save = new() { Interval = 500 };
     SettingsWindow? _window;
-    bool _enabled = true;
+    GuideWindow? _guide;
+    bool _enabled = true, _touching;
 
     public TrayApp(EventWaitHandle show)
     {
@@ -49,7 +50,7 @@ sealed class TrayApp : ApplicationContext
         _touchpad = new Touchpad();
         _touchpad.Frame += OnFrame;
         _hold = new CursorHold(
-            () => _letters.Capturing || (_enabled && Settings.Current.HoldCursor && _engine.HoldCursor(Environment.TickCount64)),
+            () => _letters.Capturing || (_guide?.HoldCursor(Environment.TickCount64) ?? false) || (_enabled && Settings.Current.HoldCursor && _engine.HoldCursor(Environment.TickCount64)),
             () => _letters.Capturing);
         _save.Tick += (_, _) => { _save.Stop(); Settings.Current.Save(); };
 
@@ -70,8 +71,17 @@ sealed class TrayApp : ApplicationContext
     void OnFrame(IReadOnlyList<Contact> contacts, double aspect)
     {
         _window?.ShowTouch(contacts);
+        bool landed = contacts.Count > 0 && !_touching;
+        _touching = contacts.Count > 0;
         if (_letters.Capturing) { _engine.Reset(); _letters.Frame(contacts); return; }
+        if (_guide is { Practising: true }) { _engine.Reset(); _guide.Frame(contacts, aspect, Environment.TickCount64); return; }
         if (!_enabled) return;
+        if (landed)
+        {
+            // Decided once per touch, so controls never change halfway through a slide.
+            Settings.Use(Native.ForegroundApp(), Native.ForegroundTitle());
+            _engine.Configure(Settings.Active);
+        }
         _engine.Aspect = aspect;
         _engine.Frame(contacts, Environment.TickCount64);
     }
@@ -98,18 +108,47 @@ sealed class TrayApp : ApplicationContext
         _touchpad.WatchTyping(Settings.Current.TypingPauseMs > 0);
     }
 
+    void SaveSoon()
+    {
+        Apply();
+        _save.Stop();
+        _save.Start();
+    }
+
     public void OpenSettings()
     {
         if (_window is null)
         {
-            _window = new SettingsWindow(() => { Apply(); _save.Stop(); _save.Start(); });
+            _window = new SettingsWindow(SaveSoon, OpenGuide);
             _window.Closed += (_, _) => _window = null;
-            System.Windows.Forms.Integration.ElementHost.EnableModelessKeyboardInterop(_window);
-            _window.Show();
+            Prepare(_window);
         }
-        if (_window.WindowState == System.Windows.WindowState.Minimized) _window.WindowState = System.Windows.WindowState.Normal;
+        BringForward(_window);
+    }
+
+    public void OpenGuide()
+    {
+        if (_guide is null)
+        {
+            _guide = new GuideWindow(() => { SaveSoon(); _window?.Render(); });
+            // Saved even if nothing was picked, so a new user sees the guide only once.
+            _guide.Closed += (_, _) => { _guide = null; SaveSoon(); };
+            Prepare(_guide);
+        }
+        BringForward(_guide);
+    }
+
+    static void Prepare(System.Windows.Window window)
+    {
+        System.Windows.Forms.Integration.ElementHost.EnableModelessKeyboardInterop(window);
+        window.Show();
+    }
+
+    static void BringForward(System.Windows.Window window)
+    {
+        if (window.WindowState == System.Windows.WindowState.Minimized) window.WindowState = System.Windows.WindowState.Normal;
         Native.AllowForeground();
-        _window.Activate();
+        window.Activate();
     }
 
     protected override void ExitThreadCore()

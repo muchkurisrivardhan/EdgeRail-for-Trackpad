@@ -11,9 +11,9 @@ public sealed class GestureEngine
 {
     enum State { Idle, Pending, Active, Ignored }
 
-    public const double CornerWidth = 0.10, CornerHeight = 0.15;
-    const double StartTravel = 0.03;   // of pad height, before a slide counts
-    const double CornerWobble = 0.02;
+    /// <summary>Corner size as a share of the pad.</summary>
+    public static (double Width, double Height) CornerSize(bool forgiving) => forgiving ? (0.16, 0.24) : (0.10, 0.15);
+
     const long PendingHoldMs = 250;    // how long the cursor is held while deciding
     const long StaleMs = 200;          // never hold the cursor without fresh reports
 
@@ -25,6 +25,9 @@ public sealed class GestureEngine
     double _left, _right, _top, _bottom; // edge widths, 0 when off
     HashSet<Corner> _corners = [];
     long _cornerHold;
+    double _cornerWidth, _cornerHeight;
+    double _startTravel;  // of pad height, before a slide counts
+    double _wobble;       // movement a corner hold allows
 
     /// <summary>Pad width divided by height.</summary>
     public double Aspect { get; set; } = 1.5;
@@ -49,6 +52,8 @@ public sealed class GestureEngine
         (_left, _right, _top, _bottom) = (Width(s.Left), Width(s.Right), Width(s.Top), Width(s.Bottom));
         _corners = Enum.GetValues<Corner>().Where(c => s.CornerOf(c) != CornerAction.None).ToHashSet();
         _cornerHold = s.CornerHoldMs;
+        (_cornerWidth, _cornerHeight) = CornerSize(s.Forgiving);
+        (_startTravel, _wobble) = s.Forgiving ? (0.06, 0.05) : (0.03, 0.02);
     }
 
     public bool HoldCursor(long now) => now - _lastFrame < StaleMs &&
@@ -84,15 +89,15 @@ public sealed class GestureEngine
 
             case State.Pending:
                 double dx = Math.Abs(c.X - _startX) * Aspect, dy = Math.Abs(c.Y - _startY), far = Math.Max(dx, dy);
-                if (far > CornerWobble) _corner = null;
+                if (far > _wobble) _corner = null;
                 if (_corner is { } corner && now - _startTime >= _cornerHold)
                 {
                     _state = State.Ignored;
                     CornerHeld?.Invoke(corner);
                 }
-                else if (dy > StartTravel && dy > dx * 1.5) Begin(SideAt(), c.Y);
-                else if (dx > StartTravel && dx > dy * 1.5) Begin(EndAt(), c.X);
-                else if (far > StartTravel * 2.5) _state = State.Ignored; // a diagonal: just the cursor
+                else if (dy > _startTravel && dy > dx * 1.5) Begin(SideAt(), c.Y);
+                else if (dx > _startTravel && dx > dy * 1.5) Begin(EndAt(), c.X);
+                else if (far > _startTravel * 2.5) _state = State.Ignored; // a diagonal: just the cursor
                 break;
 
             case State.Active:
@@ -107,7 +112,7 @@ public sealed class GestureEngine
 
     Corner? CornerAt(double x, double y)
     {
-        bool left = x <= CornerWidth, right = x >= 1 - CornerWidth, top = y <= CornerHeight, bottom = y >= 1 - CornerHeight;
+        bool left = x <= _cornerWidth, right = x >= 1 - _cornerWidth, top = y <= _cornerHeight, bottom = y >= 1 - _cornerHeight;
         if (!(left || right) || !(top || bottom)) return null;
         var corner = top ? (left ? Corner.TopLeft : Corner.TopRight) : left ? Corner.BottomLeft : Corner.BottomRight;
         return _corners.Contains(corner) ? corner : null;

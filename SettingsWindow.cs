@@ -1,7 +1,6 @@
 namespace EdgeRail;
 
 // Inside the namespace so these win over the Windows Forms names used by the rest of the app.
-using System.Diagnostics;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Automation;
@@ -23,28 +22,41 @@ using TextBox = System.Windows.Controls.TextBox;
 /// <summary>The settings. Every change applies at once; there is no OK button.</summary>
 public sealed class SettingsWindow : Window
 {
-    public static readonly string[] Pages = ["Edges", "Corners", "Letters", "Appearance", "General"];
+    public static readonly string[] Pages = ["Edges", "Corners", "Letters", "Apps", "Appearance", "Easy Reach", "General"];
 
-    readonly Action _changed;
+    readonly Action _changed, _guide;
     readonly ListBox _nav = new() { BorderThickness = new(0), Background = Brushes.Transparent, Margin = new(8, 4, 8, 8) };
     readonly ScrollViewer _page = new() { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new(12, 0, 24, 24), Focusable = false };
     TrackpadView? _pad;
+    KeyListener? _keys;
+    Profile? _profile; // the one shown on the Apps page
+
+    static readonly (Side, string)[] EdgeNames = [(Side.Right, "Right edge"), (Side.Left, "Left edge"), (Side.Top, "Top edge"), (Side.Bottom, "Bottom edge")];
+    static readonly (Corner, string)[] CornerNames = [(Corner.TopLeft, "Top-left corner"), (Corner.TopRight, "Top-right corner"), (Corner.BottomLeft, "Bottom-left corner"), (Corner.BottomRight, "Bottom-right corner")];
 
     static Settings S => Settings.Current;
 
-    public SettingsWindow(Action changed)
+    /// <summary>The theme, name and icon shared by the app's windows.</summary>
+    internal static void Prepare(Window window, string title)
     {
-        _changed = changed;
         // The Windows 11 control styles need an Application object, though Windows Forms runs the message loop.
         _ = System.Windows.Application.Current ?? new System.Windows.Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
-        ThemeMode = ThemeMode.System;
-        Title = "EdgeRail for Trackpad";
-        (Width, Height, MinWidth, MinHeight) = (940, 720, 720, 480);
-        WindowStartupLocation = WindowStartupLocation.CenterScreen;
-        using (var icon = System.Drawing.Icon.ExtractAssociatedIcon(Environment.ProcessPath!))
-            if (icon is not null) Icon = System.Windows.Interop.Imaging.CreateBitmapSourceFromHIcon(icon.Handle, Int32Rect.Empty, System.Windows.Media.Imaging.BitmapSizeOptions.FromEmptyOptions());
+        window.ThemeMode = ThemeMode.System;
+        window.Title = title;
+        window.WindowStartupLocation = WindowStartupLocation.CenterScreen;
+        using var icon = System.Drawing.Icon.ExtractAssociatedIcon(Environment.ProcessPath!);
+        if (icon is not null) window.Icon = System.Windows.Interop.Imaging.CreateBitmapSourceFromHIcon(icon.Handle, Int32Rect.Empty, System.Windows.Media.Imaging.BitmapSizeOptions.FromEmptyOptions());
+    }
 
-        string[] glyphs = ["\uE7C2", "\uE744", "\uE8D2", "\uE790", "\uE713"];
+    public SettingsWindow(Action changed, Action guide)
+    {
+        (_changed, _guide) = (changed, guide);
+        Prepare(this, "EdgeRail for Trackpad");
+        (Width, Height, MinWidth, MinHeight) = (940, 720, 720, 480);
+        Deactivated += (_, _) => _keys?.Dispose();
+        Closed += (_, _) => _keys?.Dispose();
+
+        string[] glyphs = ["\uE7C2", "\uE744", "\uE8D2", "\uE71D", "\uE790", "\uE776", "\uE713"];
         for (int i = 0; i < Pages.Length; i++)
         {
             var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new(4, 6, 4, 6) };
@@ -77,8 +89,10 @@ public sealed class SettingsWindow : Window
         _changed();
     }
 
-    void Render()
+    /// <summary>Draws the page again from the current settings.</summary>
+    public void Render()
     {
+        _keys?.Dispose();
         _pad = null;
         var page = new StackPanel { MaxWidth = 760, HorizontalAlignment = HorizontalAlignment.Stretch };
         page.Children.Add(new TextBlock { Text = Pages[_nav.SelectedIndex], FontSize = 26, FontWeight = FontWeights.SemiBold, Margin = new(0, 16, 0, 12) });
@@ -87,7 +101,9 @@ public sealed class SettingsWindow : Window
             case 0: Edges(page); break;
             case 1: Corners(page); break;
             case 2: LettersPage(page); break;
-            case 3: Appearance(page); break;
+            case 3: Apps(page); break;
+            case 4: Appearance(page); break;
+            case 5: EasyReach(page); break;
             default: General(page); break;
         }
         _page.Content = page;
@@ -99,28 +115,38 @@ public sealed class SettingsWindow : Window
     void Edges(StackPanel page)
     {
         AddPad(page, "Slide along an edge to try it. Your finger shows up here.");
-        foreach (var (side, name) in new[] { (Side.Right, "Right edge"), (Side.Left, "Left edge"), (Side.Top, "Top edge"), (Side.Bottom, "Bottom edge") })
+        foreach (var (side, name) in EdgeNames)
         {
             var e = S.Edge(side);
             var more = new WrapPanel { Margin = new(0, 12, 0, 0) };
             more.Children.Add(Labelled("Sensitivity", Slide($"{name} sensitivity", 0.2, 3, 0.1, () => e.Sensitivity, v => e.Sensitivity = v, v => $"{v:0.0}\u00D7")));
             more.Children.Add(Labelled("Width", Slide($"{name} width", 0.03, 0.2, 0.01, () => e.Width, v => e.Width = v, Percent)));
             more.Children.Add(Labelled("Direction", Check("Reverse", $"{name} reverse", () => e.Reverse, v => e.Reverse = v)));
-            more.Visibility = e.Action == EdgeAction.None ? Visibility.Collapsed : Visibility.Visible;
-            var pick = Choose(name, Actions.EdgeNames, () => e.Action, v =>
+            var keys = RecordBoth(side, name, () => e.Forward, v => e.Forward = v, () => e.Back, v => e.Back = v);
+            var below = new StackPanel();
+            below.Children.Add(keys);
+            below.Children.Add(more);
+            void Fit()
             {
-                e.Action = v;
-                more.Visibility = v == EdgeAction.None ? Visibility.Collapsed : Visibility.Visible;
-            });
-            page.Children.Add(Card(name, null, pick, more));
+                below.Visibility = e.Action == EdgeAction.None ? Visibility.Collapsed : Visibility.Visible;
+                keys.Visibility = e.Action == EdgeAction.Keys ? Visibility.Visible : Visibility.Collapsed;
+            }
+            Fit();
+            page.Children.Add(Card(name, null, Choose(name, Actions.EdgeNames, () => e.Action, v => { e.Action = v; Fit(); }), below));
         }
     }
 
     void Corners(StackPanel page)
     {
         AddPad(page, "Rest one finger still in a corner to use it.");
-        foreach (var (corner, name) in new[] { (Corner.TopLeft, "Top-left corner"), (Corner.TopRight, "Top-right corner"), (Corner.BottomLeft, "Bottom-left corner"), (Corner.BottomRight, "Bottom-right corner") })
-            page.Children.Add(Card(name, null, Choose(name, Actions.CornerNames, () => S.CornerOf(corner), v => S.SetCorner(corner, v))));
+        foreach (var (corner, name) in CornerNames)
+        {
+            var keys = Record(name + " keys", () => S.CornerKeys.GetValueOrDefault(corner, ""), v => S.CornerKeys[corner] = v);
+            keys.Margin = new(0, 12, 0, 0);
+            void Fit() => keys.Visibility = S.CornerOf(corner) == CornerAction.Keys ? Visibility.Visible : Visibility.Collapsed;
+            Fit();
+            page.Children.Add(Card(name, null, Choose(name, Actions.CornerNames, () => S.CornerOf(corner), v => { S.SetCorner(corner, v); Fit(); }), keys));
+        }
         AddSlide(page, "Hold time", "How long to rest your finger before the corner responds", 200, 1500, 50, () => S.CornerHoldMs, v => S.CornerHoldMs = (int)v, v => $"{v / 1000:0.00} s");
     }
 
@@ -198,15 +224,131 @@ public sealed class SettingsWindow : Window
         AddCheck(page, "Show the level on screen", null, () => S.ShowOverlay, v => S.ShowOverlay = v);
         AddChoice(page, "Style", "Rail stands beside the edge you are using; bar is always in the middle", new() { [OverlayStyle.Rail] = "Rail", [OverlayStyle.Bar] = "Bar" }, () => S.Style, v => S.Style = v);
         AddChoice(page, "Bar position", null, new() { [OverlayPlace.Bottom] = "Bottom of the screen", [OverlayPlace.Top] = "Top of the screen" }, () => S.Place, v => S.Place = v);
-        AddSlide(page, "Size", null, 0.7, 1.8, 0.1, () => S.OverlaySize, v => S.OverlaySize = v, Percent);
+        AddSlide(page, "Size", "Above 100%, the app wheel and drawing canvas grow too", 0.7, 1.8, 0.1, () => S.OverlaySize, v => S.OverlaySize = v, Percent);
         AddSlide(page, "Stay on screen for", null, 300, 5000, 100, () => S.OverlayMs, v => S.OverlayMs = (int)v, v => $"{v / 1000:0.0} s");
-        AddChoice(page, "Theme", null, new() { [LookTheme.Dark] = "Dark", [LookTheme.Light] = "Light", [LookTheme.System] = "Same as Windows" }, () => S.Theme, v => S.Theme = v);
+        AddChoice(page, "Theme", null, new() { [LookTheme.Dark] = "Dark", [LookTheme.Light] = "Light", [LookTheme.Contrast] = "High contrast", [LookTheme.System] = "Same as Windows" }, () => S.Theme, v => S.Theme = v);
         AddCheck(page, "Use my Windows accent colour", "Otherwise each control has its own colour", () => S.AccentColour, v => S.AccentColour = v);
+    }
+
+    void Apps(StackPanel page)
+    {
+        page.Children.Add(Note("Give an app or website its own controls. They take over while it is in front, and anything left as usual works as normal. " +
+            "Width, sensitivity and direction stay the same everywhere."));
+        if (_profile is null || !S.Profiles.Contains(_profile)) _profile = S.Profiles.FirstOrDefault();
+
+        var row = new WrapPanel { Margin = new(0, 0, 0, 12) };
+        if (_profile is not null)
+        {
+            var pick = new ComboBox { MinWidth = 220, Margin = new(0, 0, 8, 0), ItemsSource = S.Profiles.Select(p => p.Name).ToList(), SelectedIndex = S.Profiles.IndexOf(_profile) };
+            AutomationProperties.SetName(pick, "App or website");
+            pick.SelectionChanged += (_, _) => { if (pick.SelectedIndex >= 0) { _profile = S.Profiles[pick.SelectedIndex]; Dispatcher.BeginInvoke(Render); } };
+            row.Children.Add(pick);
+        }
+        row.Children.Add(AddProfile());
+        if (_profile is not { } p) { page.Children.Add(row); return; }
+        row.Children.Add(Push("Remove", () => { S.Profiles.Remove(p); Changed(); Render(); }));
+        page.Children.Add(row);
+
+        if (p.IsSite)
+        {
+            var name = Text("Website name", p.Site, v => p.Site = p.Name = v);
+            name.Width = 220;
+            page.Children.Add(Card("Website name", "As its browser tab shows it, such as YouTube or Google Docs. EdgeRail sees only the tab's title, so a site that leaves its name out can't be recognised.", name));
+        }
+        AddPad(page, "The controls while it is in front.", () => S.With(p));
+        foreach (var (side, name) in EdgeNames)
+        {
+            var keys = RecordBoth(side, name, () => p.Edges.GetValueOrDefault(side)?.Forward ?? "", v => p.Edges[side].Forward = v, () => p.Edges.GetValueOrDefault(side)?.Back ?? "", v => p.Edges[side].Back = v);
+            void Fit() => keys.Visibility = p.Edges.GetValueOrDefault(side)?.Action == EdgeAction.Keys ? Visibility.Visible : Visibility.Collapsed;
+            Fit();
+            page.Children.Add(Card(name, null, OrUsual(name, Actions.EdgeNames, S.Edge(side).Action, p.Edges.TryGetValue(side, out var e) ? e.Action : null, v =>
+            {
+                if (v is not { } action) p.Edges.Remove(side);
+                else if (p.Edges.TryGetValue(side, out var had)) had.Action = action;
+                else p.Edges[side] = new() { Action = action };
+                Fit();
+            }), keys));
+        }
+        foreach (var (corner, name) in CornerNames)
+        {
+            var keys = Record(name + " keys", () => p.CornerKeys.GetValueOrDefault(corner, ""), v => p.CornerKeys[corner] = v);
+            keys.Margin = new(0, 12, 0, 0);
+            void Fit() => keys.Visibility = p.Corners.GetValueOrDefault(corner) == CornerAction.Keys ? Visibility.Visible : Visibility.Collapsed;
+            Fit();
+            page.Children.Add(Card(name, null, OrUsual(name, Actions.CornerNames, S.CornerOf(corner), p.Corners.TryGetValue(corner, out var c) ? c : null, v =>
+            {
+                if (v is { } action) p.Corners[corner] = action; else p.Corners.Remove(corner);
+                Fit();
+            }), keys));
+        }
+    }
+
+    /// <summary>The list for adding an app or website: ready-made ones first, then whatever is open.</summary>
+    ComboBox AddProfile()
+    {
+        var add = new ComboBox { MinWidth = 220, Margin = new(0, 0, 8, 0) };
+        AutomationProperties.SetName(add, "Add an app or website");
+        add.Items.Add("Add an app or website");
+        add.SelectedIndex = 0;
+        var made = new List<Profile>();
+        add.DropDownOpened += (_, _) =>
+        {
+            made.Clear();
+            while (add.Items.Count > 1) add.Items.RemoveAt(1);
+            made.AddRange(new[] { Profile.PowerPoint(), Profile.YouTube() }.Where(m => !S.Profiles.Any(p => p.App == m.App && p.Site.Equals(m.Site, StringComparison.OrdinalIgnoreCase))));
+            made.Add(new() { Name = "Another website" });
+            made.AddRange(OpenApps().Where(a => !S.Profiles.Concat(made).Any(p => p.App.Equals(a.App, StringComparison.OrdinalIgnoreCase))).Select(a => new Profile { Name = a.Name, App = a.App }));
+            foreach (var m in made) add.Items.Add(m.Name);
+        };
+        add.SelectionChanged += (_, _) =>
+        {
+            if (add.SelectedIndex <= 0) return;
+            _profile = made[add.SelectedIndex - 1];
+            S.Profiles.Add(_profile);
+            Changed();
+            Dispatcher.BeginInvoke(Render);
+        };
+        return add;
+    }
+
+    /// <summary>Open programs, with the names people know them by.</summary>
+    static IEnumerable<(string App, string Name)> OpenApps()
+    {
+        var found = OpenWindows.List();
+        foreach (var w in found) OpenWindows.Describe(w);
+        return found.Select(w => (App: Native.AppOf(w.Handle), Name: w.App)).Where(a => a.App is not ("" or "EdgeRail"))
+            .DistinctBy(a => a.App.ToLowerInvariant()).Select(a => (a.App, string.IsNullOrEmpty(a.Name) ? a.App : a.Name)).OrderBy(a => a.Item2);
+    }
+
+    /// <summary>A choice that can also be left as it is outside the app; null means that.</summary>
+    ComboBox OrUsual<T>(string name, Dictionary<T, string> options, T usual, T? now, Action<T?> set) where T : struct, Enum
+    {
+        var box = new ComboBox { MinWidth = 260, ItemsSource = options.Values.Prepend($"As usual ({options[usual]})").ToList(), VerticalAlignment = VerticalAlignment.Center };
+        box.SelectedIndex = now is { } n ? 1 + options.Keys.ToList().IndexOf(n) : 0;
+        AutomationProperties.SetName(box, name);
+        box.SelectionChanged += (_, _) => { set(box.SelectedIndex <= 0 ? null : options.Keys.ElementAt(box.SelectedIndex - 1)); Changed(); };
+        return box;
+    }
+
+    void EasyReach(StackPanel page)
+    {
+        page.Children.Add(Note("For anyone who finds small or quick movements hard. It makes the edges wider, movement slower and the displays larger with high contrast, " +
+            "and gives you more time. Turning it off puts back what you had."));
+        AddCheck(page, "Easy Reach", null, () => S.BeforeReach is not null, v => { S.SetReach(v); Dispatcher.BeginInvoke(Render); });
+        page.Children.Add(Note("You can also use parts of it by themselves. Width and sensitivity are under Edges, hold time under Corners, and size and theme under Appearance."));
+        AddCheck(page, "Forgiving touch", "Bigger corners, and a finger that shakes a little still counts as still", () => S.Forgiving, v => S.Forgiving = v);
+        AddSlide(page, "Waiting time", "How long the app wheel stays open after your finger stops. The drawing canvas waits longer too.", 5000, 60000, 5000, () => S.WaitMs, v => S.WaitMs = (int)v, v => $"{v / 1000:0} s");
     }
 
     void General(StackPanel page)
     {
-        AddCheck(page, "Start with Windows", null, () => Startup.Enabled, v => Startup.Enabled = v);
+        page.Children.Add(Card("Guided start", "Practise each edge, then pick a ready-made set of controls", Push("Open", _guide)));
+        AddCheck(page, "Start with Windows", null, () => Startup.Enabled, v =>
+        {
+            if (Startup.Set(v)) return;
+            Tell("Windows has this turned off. Turn EdgeRail on under Settings > Apps > Startup.");
+            Dispatcher.BeginInvoke(Render);
+        });
         AddCheck(page, "Hold the cursor still while sliding", null, () => S.HoldCursor, v => S.HoldCursor = v);
         AddSlide(page, "Pause after typing", "Ignores edges just after a key press, so a resting palm does nothing. Only the time is noted, never which key.",
             0, 2000, 100, () => S.TypingPauseMs, v => S.TypingPauseMs = (int)v, v => v == 0 ? "Off" : $"{v / 1000:0.0} s");
@@ -266,10 +408,7 @@ public sealed class SettingsWindow : Window
         add.DropDownOpened += (_, _) =>
         {
             while (add.Items.Count > 1) add.Items.RemoveAt(1);
-            var open = Process.GetProcesses();
-            foreach (string name in open.Where(p => p.MainWindowHandle != 0).Select(p => p.ProcessName).Distinct()
-                .Where(n => n != "EdgeRail" && !S.PausedApps.Contains(n)).Order()) add.Items.Add(name);
-            foreach (var p in open) p.Dispose();
+            foreach (var (app, _) in OpenApps().Where(a => !S.PausedApps.Contains(a.App, StringComparer.OrdinalIgnoreCase))) add.Items.Add(app);
         };
         add.SelectionChanged += (_, _) =>
         {
@@ -294,9 +433,9 @@ public sealed class SettingsWindow : Window
     void AddChoice<T>(StackPanel page, string title, string? note, Dictionary<T, string> options, Func<T> get, Action<T> set) where T : struct, Enum =>
         page.Children.Add(Card(title, note, Choose(title, options, get, set)));
 
-    void AddPad(StackPanel page, string note)
+    void AddPad(StackPanel page, string note, Func<Settings>? shown = null)
     {
-        _pad = new TrackpadView { Height = 230, Margin = new(0, 0, 0, 4) };
+        _pad = new TrackpadView { Shown = shown, Height = 230, Margin = new(0, 0, 0, 4) };
         page.Children.Add(_pad);
         var text = Note(note);
         text.TextAlignment = TextAlignment.Center;
@@ -339,6 +478,50 @@ public sealed class SettingsWindow : Window
         return stack;
     }
 
+    /// <summary>The two shortcuts of an edge, one for each way.</summary>
+    WrapPanel RecordBoth(Side side, string name, Func<string> forward, Action<string> setForward, Func<string> back, Action<string> setBack)
+    {
+        var (one, other) = side is Side.Left or Side.Right ? ("Slide up", "Slide down") : ("Slide right", "Slide left");
+        var keys = new WrapPanel { Margin = new(0, 12, 0, 0) };
+        keys.Children.Add(Labelled(one, Record($"{name}, {one.ToLowerInvariant()}", forward, setForward)));
+        keys.Children.Add(Labelled(other, Record($"{name}, {other.ToLowerInvariant()}", back, setBack)));
+        return keys;
+    }
+
+    /// <summary>A button that shows a shortcut and records a new one when pressed.</summary>
+    StackPanel Record(string name, Func<string> get, Action<string> set)
+    {
+        var button = new Button { MinWidth = 170 };
+        var clear = new Button { Content = "Clear", Margin = new(6, 0, 0, 0) };
+        AutomationProperties.SetName(clear, $"Clear {name}");
+        bool listening = false;
+        void Show()
+        {
+            string keys = Combo.Show(get());
+            button.Content = listening ? "Press the keys now" : keys == "" ? "Choose keys" : keys;
+            AutomationProperties.SetName(button, $"{name}: {button.Content}");
+            clear.Visibility = keys == "" || listening ? Visibility.Collapsed : Visibility.Visible;
+        }
+        button.Click += (_, _) =>
+        {
+            if (listening) { _keys?.Dispose(); return; } // pressed again: never mind
+            listening = true;
+            Show();
+            _keys = new KeyListener(keys =>
+            {
+                listening = false;
+                if (keys is not null) { set(keys); Changed(); }
+                Show();
+            });
+        };
+        clear.Click += (_, _) => { set(""); Show(); Changed(); };
+        Show();
+        var row = new StackPanel { Orientation = Orientation.Horizontal, ToolTip = "Windows keeps Ctrl + Alt + Del and Win + L for itself" };
+        row.Children.Add(button);
+        row.Children.Add(clear);
+        return row;
+    }
+
     ComboBox Choose<T>(string name, Dictionary<T, string> options, Func<T> get, Action<T> set) where T : struct, Enum
     {
         var box = new ComboBox { MinWidth = 220, ItemsSource = options.Values.ToList(), SelectedItem = options[get()], VerticalAlignment = VerticalAlignment.Center };
@@ -367,7 +550,9 @@ public sealed class SettingsWindow : Window
     {
         var box = new CheckBox { Content = label, IsChecked = get(), VerticalAlignment = VerticalAlignment.Center, MinWidth = 0 };
         AutomationProperties.SetName(box, name);
-        box.Click += (_, _) => { set(box.IsChecked == true); Changed(); };
+        // Not Click, which a screen reader's toggle does not raise.
+        box.Checked += (_, _) => { set(true); Changed(); };
+        box.Unchecked += (_, _) => { set(false); Changed(); };
         return box;
     }
 
@@ -379,7 +564,7 @@ public sealed class SettingsWindow : Window
         return box;
     }
 
-    static Button Push(string text, Action click)
+    internal static Button Push(string text, Action click)
     {
         var button = new Button { Content = text, Margin = new(0, 0, 8, 0) };
         button.Click += (_, _) => click();
@@ -393,6 +578,12 @@ public sealed class SettingsWindow : Window
 public sealed class TrackpadView : FrameworkElement
 {
     IReadOnlyList<Contact> _contacts = [];
+
+    /// <summary>The settings to picture, if not the real ones.</summary>
+    public Func<Settings>? Shown { get; init; }
+    /// <summary>In practice only the edge to try stands out, and nothing is named.</summary>
+    public bool Practice { get; init; }
+    public Side? Target { get; init; }
 
     public void Touch(IReadOnlyList<Contact> contacts)
     {
@@ -414,7 +605,7 @@ public sealed class TrackpadView : FrameworkElement
         g.DrawGeometry(fill, null, shape);
         g.PushClip(shape);
 
-        var s = Settings.Current;
+        var s = Shown?.Invoke() ?? Settings.Current;
         var text = (Brush?)TryFindResource("TextFillColorPrimaryBrush") ?? SystemColors.WindowTextBrush;
         double dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
         FormattedText Words(string words, double max) => new(words, System.Globalization.CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, new Typeface("Segoe UI"), 12, text, dpi)
@@ -432,8 +623,14 @@ public sealed class TrackpadView : FrameworkElement
                 Side.Top => new Rect(pad.X, pad.Y, pad.Width, h),
                 _ => new Rect(pad.X, pad.Bottom - h, pad.Width, h)
             };
+            if (Practice)
+            {
+                g.DrawRectangle(new SolidColorBrush(side == Target ? Color.FromArgb(235, 0, 120, 212) : Color.FromArgb(40, 128, 128, 128)), null, zone);
+                continue;
+            }
             g.DrawRectangle(new SolidColorBrush(Convert(Look.For(e.Action), 150)), null, zone);
-            var label = Words(Actions.EdgeNames[e.Action], side is Side.Left or Side.Right ? 84 : 220);
+            string keys = string.Join(" / ", new[] { e.Forward, e.Back }.Select(Combo.Show).Where(k => k != ""));
+            var label = Words(e.Action == EdgeAction.Keys && keys != "" ? keys : Actions.EdgeNames[e.Action], side is Side.Left or Side.Right ? 84 : 220);
             double x = side switch { Side.Left => zone.Right + 6, Side.Right => zone.Left - 90, _ => pad.X + pad.Width / 2 - 110 };
             double y = side switch { Side.Top => zone.Bottom + 4, Side.Bottom => zone.Top - label.Height - 4, _ => pad.Y + (pad.Height - label.Height) / 2 };
             g.DrawText(label, new Point(x, y));
@@ -441,9 +638,10 @@ public sealed class TrackpadView : FrameworkElement
         foreach (var corner in Enum.GetValues<Corner>())
         {
             if (s.CornerOf(corner) == CornerAction.None) continue;
-            double w = pad.Width * GestureEngine.CornerWidth, h = pad.Height * GestureEngine.CornerHeight;
+            var size = GestureEngine.CornerSize(s.Forgiving);
+            double w = pad.Width * size.Width, h = pad.Height * size.Height;
             var at = new Point(corner is Corner.TopLeft or Corner.BottomLeft ? pad.X : pad.Right - w, corner is Corner.TopLeft or Corner.TopRight ? pad.Y : pad.Bottom - h);
-            g.DrawRoundedRectangle(new SolidColorBrush(Color.FromArgb(210, 150, 110, 240)), null, new Rect(at, new Size(w, h)), 6, 6);
+            g.DrawRoundedRectangle(new SolidColorBrush(Practice ? Color.FromArgb(235, 0, 120, 212) : Color.FromArgb(210, 150, 110, 240)), null, new Rect(at, new Size(w, h)), 6, 6);
         }
         foreach (var c in _contacts)
             g.DrawEllipse(new SolidColorBrush(Color.FromArgb(230, 255, 255, 255)), new Pen(new SolidColorBrush(Color.FromRgb(0, 120, 212)), 3), new Point(pad.X + c.X * pad.Width, pad.Y + c.Y * pad.Height), 11, 11);

@@ -5,3 +5,5 @@ obj/
 app/
 settings.json
 settings.json.damaged
+
+out/

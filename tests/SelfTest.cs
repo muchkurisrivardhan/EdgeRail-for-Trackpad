@@ -43,6 +43,20 @@ static class SelfTest
         bool refused = false;
         try { Settings.Parse("not json"); } catch (System.Text.Json.JsonException) { refused = true; }
         Check("wrong file refused", refused);
+        var reach = new Settings { Theme = LookTheme.Light };
+        reach.Left.Width = 0.05;
+        string normal = reach.ToJson();
+        reach.SetReach(true);
+        bool easy = reach.Left.Width == 0.15 && reach.Forgiving && reach.Theme == LookTheme.Contrast && reach.WaitMs == 30000;
+        reach = Settings.Parse(reach.ToJson()); // it must survive a restart
+        reach.SetReach(true); // asking twice changes nothing
+        reach.SetReach(false);
+        Check("Easy Reach goes on and off again", easy && reach.ToJson() == normal);
+        double[] shaky = [0, .03, -.03, .02, -.02, .035];
+        Check("forgiving corner allows a shaky finger", !Shaky(false, shaky) && Shaky(true, shaky));
+        Moves(Check);
+        Combos(Check);
+        Profiles(Check);
         Check("cursor released if reports stop", !HeldAfterReportsStop());
 
         try
@@ -90,6 +104,10 @@ static class SelfTest
             }
             Check("level display keeps its size", sizes.Count == 2, string.Join(", ", sizes));
         }
+
+        try { Practice(Check); PressKeys(Check); }
+        catch (Exception e) { Check("guide and shortcuts", false, e.ToString()); }
+        Settings.Current = new();
 
         try { SettingsPages(Check); }
         catch (Exception e) { Check("settings window", false, e.ToString()); }
@@ -176,7 +194,7 @@ static class SelfTest
     {
         int changes = 0;
         Settings.Current = new() { PausedApps = ["game"], TopRight = CornerAction.Mute };
-        var window = new SettingsWindow(() => changes++) { WindowStartupLocation = System.Windows.WindowStartupLocation.Manual, Left = -6000, Top = 0, ShowActivated = false, ShowInTaskbar = false };
+        var window = new SettingsWindow(() => changes++, () => { }) { WindowStartupLocation = System.Windows.WindowStartupLocation.Manual, Left = -6000, Top = 0, ShowActivated = false, ShowInTaskbar = false };
         window.Show();
         void Settle() => window.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
         T Find<T>(string name) where T : System.Windows.DependencyObject => Walk(window).OfType<T>().First(c => System.Windows.Automation.AutomationProperties.GetName(c) == name);
@@ -191,6 +209,39 @@ static class SelfTest
         window.OpenPage(0); Settle();
         Find<System.Windows.Controls.ComboBox>("Left edge").SelectedItem = "Zoom";
         Find<System.Windows.Controls.Slider>("Right edge sensitivity").Value = 2;
+        // Turn on Easy Reach by its checkbox, and record a shortcut by really pressing it.
+        window.OpenPage(5); Settle();
+        var box = Find<System.Windows.Controls.CheckBox>("Easy Reach");
+        ((System.Windows.Automation.Provider.IToggleProvider)new System.Windows.Automation.Peers.CheckBoxAutomationPeer(box)).Toggle();
+        Settle();
+        check("Easy Reach switch", Settings.Current.Right.Width == 0.15 && Find<System.Windows.Controls.CheckBox>("Forgiving touch").IsChecked == true, "");
+        Find<System.Windows.Controls.CheckBox>("Easy Reach").IsChecked = false;
+        Settle();
+        window.OpenPage(0); Settle();
+        Find<System.Windows.Controls.ComboBox>("Top edge").SelectedItem = "Press my own keys";
+        Settle();
+        var record = Find<System.Windows.Controls.Button>("Top edge, slide right: Choose keys");
+        record.RaiseEvent(new(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+        foreach (byte k in new byte[] { 0x5B, 0xA0, 0x7E }) RealKey(k, 0, 0, 0); // Win, left shift, F15: nothing uses it
+        foreach (byte k in new byte[] { 0x7E, 0xA0, 0x5B }) RealKey(k, 0, 2, 0);
+        for (int i = 0; i < 20; i++) { Application.DoEvents(); Settle(); Thread.Sleep(10); }
+        check("records a shortcut", Settings.Current.Top.Forward == "Shift+Win+F15" && (string)record.Content == "Shift + Win + F15", $"{Settings.Current.Top.Forward}");
+
+        // PowerPoint is there from the start; change it, then remove it.
+        window.OpenPage(3); Settle();
+        Find<System.Windows.Controls.ComboBox>("Right edge").SelectedItem = "Zoom";
+        Find<System.Windows.Controls.ComboBox>("Top-left corner").SelectedItem = "Mute";
+        Find<System.Windows.Controls.ComboBox>("Top edge").SelectedIndex = 0;
+        Settle();
+        var point = Settings.Current.Profiles[0];
+        check("apps page changes one app only", point.Edges.Count == 1 && point.Edges[Side.Right].Action == EdgeAction.Zoom && point.Corners[Corner.TopLeft] == CornerAction.Mute
+            && Settings.Current.Right.Action == EdgeAction.Volume && Settings.Current.TopLeft == CornerAction.Draw, "");
+        var add = Find<System.Windows.Controls.ComboBox>("Add an app or website");
+        add.IsDropDownOpen = true; Settle();
+        string offered = string.Join(", ", add.Items.Cast<string>());
+        add.SelectedItem = "YouTube"; Settle();
+        check("apps page adds YouTube", Settings.Current.Profiles.Count == 2 && Find<System.Windows.Controls.TextBox>("Website name").Text == "YouTube", offered);
+
         window.OpenPage(1); Settle();
         Find<System.Windows.Controls.ComboBox>("Bottom-left corner").SelectedItem = "Lock the computer";
         window.OpenPage(2); Settle();
@@ -298,6 +349,8 @@ static class SelfTest
         check("wheel: closing stops the fade", wheel.Paints == settled, "");
 
         // Partial repaints must leave exactly what a full repaint would.
+        void Traces(string name)
+        {
         wheel.Open(real);
         Wait(400);
         // Slowly, then three changes at once, then back through some of them mid-fade.
@@ -321,8 +374,10 @@ static class SelfTest
                     if (Math.Abs(p.A - q.A) + Math.Abs(p.R - q.R) + Math.Abs(p.G - q.G) + Math.Abs(p.B - q.B) > 12) different++;
                 }
             wheel.Finish(false);
-            check("wheel: leaves no traces", different == 0, $"{different} pixels differ");
+            check($"wheel: leaves no traces{name}", different == 0, $"{different} pixels differ, {direct.Width} px wide");
         }
+        }
+        Traces("");
 
         var watch = System.Diagnostics.Stopwatch.StartNew();
         wheel.Open(real);
@@ -333,6 +388,175 @@ static class SelfTest
         double turn = watch.Elapsed.TotalMilliseconds / 20;
         wheel.Finish(false);
         check("wheel: fast enough", open < 100 && turn < 12, $"opens in {open:0} ms, {turn:0.0} ms a change");
+
+        Settings.Current.SetReach(true);
+        Traces(" in Easy Reach");
+        wheel.Open(real);
+        watch.Restart();
+        for (int i = 0; i < 20; i++) wheel.Turn(0.10);
+        turn = watch.Elapsed.TotalMilliseconds / 20;
+        wheel.Finish(false);
+        check("wheel: fast enough in Easy Reach", turn < 33, $"{turn:0.0} ms a change");
+        Settings.Current = new();
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32", EntryPoint = "keybd_event")] static extern void RealKey(byte key, byte scan, uint flags, nuint extra);
+
+    /// <summary>Settings from version 1.0 carry over once, and the new place wins from then on.</summary>
+    static void Moves(Action<string, bool, string> check)
+    {
+        string folder = Path.Combine(Path.GetTempPath(), $"edgerail-{Environment.ProcessId}"), old = Path.Combine(folder, "old.json"), path = Path.Combine(folder, "new", "settings.json");
+        Directory.CreateDirectory(folder);
+        try
+        {
+            File.WriteAllText(old, "{\"Right\": {\"Action\": \"Volume\", \"Width\": 0.05, \"Sensitivity\": 1.2}, \"Bottom\": {\"Action\": \"Apps\"}}");
+            var moved = Settings.Load(path, old);
+            moved.MaxVolume = 0.7;
+            moved.Save(path);
+            var again = Settings.Load(path, old);
+            check("old settings carry over", moved.Right.Width == 0.05 && moved.Bottom.Action == EdgeAction.Apps && again.MaxVolume == 0.7 && again.Right.Sensitivity == 1.2 && File.Exists(old), "");
+            File.WriteAllText(path, "{ broken");
+            check("damaged settings kept aside", Settings.Load(path, old).MaxVolume == 1 && File.ReadAllText(path + ".damaged") == "{ broken", "");
+        }
+        finally { Directory.Delete(folder, true); }
+    }
+
+    static void Profiles(Action<string, bool, string> check)
+    {
+        var s = new Settings { Profiles = [new() { Name = "Brave", App = "brave", Edges = { [Side.Top] = new() { Action = EdgeAction.Zoom } } }, Profile.PowerPoint(), Profile.YouTube()] };
+        s.Top.Width = 0.15; s.Top.Reverse = true; s.TopRight = CornerAction.Lock;
+        var titles = new (string App, string Title, EdgeAction Top)[]
+        {
+            ("POWERPNT", "Sales - PowerPoint", EdgeAction.Keys), ("powerpnt", "PowerPoint Slide Show - Sales", EdgeAction.Keys),
+            ("brave", "(3) A song - YouTube - Brave", EdgeAction.Media), ("chrome", "YouTube - Google Chrome", EdgeAction.Media),
+            ("firefox", "A song - YouTube \u2014 Mozilla Firefox", EdgeAction.Media), ("msedge", "A song - YouTube and 4 more pages - Personal - Microsoft\u200B Edge", EdgeAction.Media),
+            ("brave", "How YouTube works - Wikipedia - Brave", EdgeAction.Zoom), ("chrome", "Mail - Google Chrome", EdgeAction.Scroll),
+            ("notepad", "YouTube - Notepad", EdgeAction.Scroll), ("", "", EdgeAction.Scroll),
+        };
+        s.Top.Action = EdgeAction.Scroll;
+        var wrong = titles.Where(t => s.For(t.App, t.Title).Top.Action != t.Top).Select(t => t.Title).ToList();
+        check("controls follow the app in front", wrong.Count == 0, string.Join("; ", wrong));
+        var p = s.For("POWERPNT", "");
+        var y = s.For("chrome", "YouTube");
+        check("only the changes differ", p.Top is { Width: 0.15, Reverse: false, Forward: "Page Down" } && p.Right == s.Right && p.TopRight == CornerAction.Lock && y.TopRight == CornerAction.PlayPause && y.Top.Reverse && s.Top.Action == EdgeAction.Scroll && s.TopRight == CornerAction.Lock, "");
+        check("profiles survive saving", Settings.Parse(s.ToJson()).ToJson() == s.ToJson() && Settings.Parse("{}").Profiles is [{ App: "POWERPNT" }] && Settings.Parse("{\"Profiles\": []}").Profiles.Count == 0, "");
+    }
+
+    static void Combos(Action<string, bool, string> check)
+    {
+        string[] good = ["Ctrl+Z", "Ctrl+Shift+Page Down", "Win", "F5", "Alt+Left", "Ctrl+=", "Num Plus", "Key 233"];
+        string[] bad = ["", "Ctrl", "Z+Ctrl", "Ctrl+Ctrl+Z", "Ctrl+Banana", "Key 999", "A+B"];
+        check("shortcuts read back the same", good.All(k => Combo.Tidy(k) == k) && bad.All(k => Combo.Parse(k).Length == 0), string.Join(", ", good.Where(k => Combo.Tidy(k) != k).Concat(bad.Where(k => Combo.Parse(k).Length > 0))));
+        check("shortcuts save as text", Settings.Parse("{\"CornerKeys\": {\"TopLeft\": \"ctrl+c\"}, \"Left\": {\"Forward\": \"nonsense\"}}") is var s && s.CornerKeys[Corner.TopLeft] == "Ctrl+C" && s.Left.Forward == "", "");
+
+        // Enter pressed the button and is still down; then Ctrl+Shift+K.
+        var r = new KeyRecorder([0x0D]);
+        r.Key(0x0D, true); r.Key(0x0D, false);
+        r.Key(0xA2, true); r.Key(0xA0, true); r.Key((byte)'K', true);
+        bool waits = !r.Finished;
+        r.Key((byte)'K', false); r.Key(0xA0, false); r.Key(0xA2, false);
+        var win = new KeyRecorder([]);
+        win.Key(0x5B, true); win.Key(0x5B, false);
+        check("recorder", waits && r.Finished && Combo.Name(r.Result!) == "Ctrl+Shift+K" && Combo.Name(win.Result ?? []) == "Win", "");
+    }
+
+    /// <summary>Slides an edge set to shortcuts while a text box has the keyboard.</summary>
+    static void PressKeys(Action<string, bool, string> check)
+    {
+        using var form = new Form { Text = "EdgeRail keys", Size = new(300, 120), StartPosition = FormStartPosition.Manual, Location = new(80, 80) };
+        var seen = new List<Keys>();
+        form.KeyPreview = true;
+        form.KeyDown += (_, e) => { seen.Add(e.KeyData); e.Handled = e.SuppressKeyPress = true; };
+        form.Show();
+        void Wait(int ms) { for (long end = Environment.TickCount64 + ms; Environment.TickCount64 < end; Thread.Sleep(10)) Application.DoEvents(); }
+        OpenWindows.Activate(form.Handle);
+        Wait(300);
+        if (Native.ForegroundTitle() != form.Text) { check("slides press shortcuts", false, "the test window did not come to the front"); return; }
+
+        Settings.Current = new() { Top = new() { Action = EdgeAction.Keys, Forward = "Ctrl+Page Down", Back = "Ctrl+Shift+J" }, TopRight = CornerAction.Keys, CornerKeys = new() { [Corner.TopRight] = "Alt+F9" } };
+        using var overlay = new Overlay();
+        using var pad = new LetterPad();
+        _ = overlay.Handle;
+        var actions = new Actions(overlay, pad);
+        bool started = actions.Start(Side.Top);
+        for (int i = 0; i < 21; i++) actions.Move(Side.Top, 0.01);
+        for (int i = 0; i < 11; i++) actions.Move(Side.Top, -0.01);
+        actions.End(Side.Top, true);
+        actions.Hold(Corner.TopRight);
+        Wait(200);
+        var keys = seen.Where(k => (k & Keys.KeyCode) is not (Keys.ControlKey or Keys.ShiftKey or Keys.Menu)).ToList();
+        check("slides press shortcuts", started && keys.SequenceEqual([Keys.Control | Keys.PageDown, Keys.Control | Keys.PageDown, Keys.Control | Keys.Shift | Keys.J, Keys.Alt | Keys.F9]), string.Join("; ", keys));
+        // The same edge again, now that this program has controls of its own.
+        Settings.Current.Profiles.Add(new() { Name = "Test", App = "EdgeRail", Edges = { [Side.Top] = new() { Action = EdgeAction.Keys, Forward = "F7" } }, Corners = { [Corner.TopRight] = CornerAction.None } });
+        Settings.Use(Native.ForegroundApp(), Native.ForegroundTitle());
+        seen.Clear();
+        actions.Start(Side.Top);
+        for (int i = 0; i < 11; i++) actions.Move(Side.Top, 0.01);
+        actions.End(Side.Top, true);
+        actions.Hold(Corner.TopRight);
+        Wait(200);
+        check("a real window gets its own controls", seen.SequenceEqual([Keys.F7]), string.Join("; ", seen));
+        Settings.Current = new() { Top = new() { Action = EdgeAction.Keys } };
+        check("no shortcut chosen leaves the edge alone", !actions.Start(Side.Top), "");
+    }
+
+    /// <summary>Works through the guided start with made-up fingers.</summary>
+    static void Practice(Action<string, bool, string> check)
+    {
+        Settings.Current = new() { MaxVolume = 0.6 };
+        Settings.Current.Left.Action = EdgeAction.Zoom;
+        string untouched = Settings.Current.ToJson();
+        int changes = 0;
+        var guide = new GuideWindow(() => changes++) { WindowStartupLocation = System.Windows.WindowStartupLocation.Manual, Left = -6000, Top = 0, ShowActivated = false, ShowInTaskbar = false };
+        guide.Show();
+        long now = 1000;
+        void Wait(int ms) { for (long end = Environment.TickCount64 + ms; Environment.TickCount64 < end; Thread.Sleep(10)) { Application.DoEvents(); guide.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle); } }
+        void Draw(double x0, double y0, double x1, double y1)
+        {
+            for (int i = 0; i <= 80; i++) guide.Frame([new(1, x0 + (x1 - x0) * i / 80, y0 + (y1 - y0) * i / 80, true)], 1.5, now += 8);
+            guide.Frame([], 1.5, now += 8);
+        }
+        Draw(0.03, 0.8, 0.03, 0.3);
+        Wait(1000);
+        bool stays = guide.Step == 0; // the wrong edge
+        Draw(0.97, 0.8, 0.97, 0.3);
+        Wait(1000);
+        bool moved = guide.Step == 1;
+        for (int i = 0; i < 3; i++) Draw(0.12, 0.8, 0.12, 0.3); // just outside the edge, three times
+        bool widened = guide.Widened;
+        Draw(0.12, 0.8, 0.12, 0.3); // now it counts
+        Wait(1000);
+        moved &= guide.Step == 2;
+        Draw(0.3, 0.03, 0.8, 0.03); Wait(1000);
+        Draw(0.3, 0.97, 0.8, 0.97); Wait(1000);
+        moved &= guide.Step == 4;
+        Draw(0.05, 0.06, 0.05, 0.06); Wait(1000);
+        check("guide: every step can be finished", stays && moved && guide.Step == 5, $"reached step {guide.Step}");
+        check("guide: missing the edge makes it wider", widened, "");
+        check("guide: practice changes nothing", changes == 0 && Settings.Current.ToJson() == untouched, "");
+
+        void Click(string text) => Walk(guide).OfType<System.Windows.Controls.Button>().First(b => System.Windows.Automation.AutomationProperties.GetName(b) == text || b.Content as string == text)
+            .RaiseEvent(new(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+        Click("Easy Reach"); Wait(100);
+        var s = Settings.Current;
+        bool reach = s.BeforeReach is not null && s.Left.Action == EdgeAction.Brightness && s.Bottom.Action == EdgeAction.Apps && s.MaxVolume == 0.6;
+        Click("Pick a different one"); Wait(100);
+        bool back = Settings.Current.ToJson() == untouched;
+        Click("Work"); Wait(100);
+        s = Settings.Current;
+        check("guide: choices apply and can be undone", reach && back && s.Top.Action == EdgeAction.Tabs && s.TopRight == CornerAction.Screenshot && s.BeforeReach is null && changes == 3, $"{changes} changes");
+        guide.Close();
+    }
+
+    /// <summary>Holds the top-left corner with a trembling finger.</summary>
+    static bool Shaky(bool forgiving, double[] offsets)
+    {
+        var e = new GestureEngine();
+        e.Configure(new Settings { Forgiving = forgiving });
+        bool held = false;
+        e.CornerHeld += _ => held = true;
+        for (int i = 0; i < 80; i++) e.Frame([new(1, 0.05, 0.08 + offsets[i % offsets.Length], true)], 1000 + i * 8);
+        return held;
     }
 
     static IEnumerable<System.Windows.DependencyObject> Walk(System.Windows.DependencyObject root)

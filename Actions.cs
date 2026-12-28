@@ -15,6 +15,7 @@ public sealed class Actions
     EdgeSettings _edge = new();
     Side _side, _brightnessSide;
     double _travel;
+    byte[] _forward = [], _back = [];
 
     public Actions(Overlay overlay, LetterPad pad)
     {
@@ -25,7 +26,7 @@ public sealed class Actions
 
     public bool Start(Side side)
     {
-        (_side, _edge, _travel) = (side, Settings.Current.Edge(side), 0);
+        (_side, _edge, _travel) = (side, Settings.Active.Edge(side), 0);
         try
         {
             switch (_edge.Action)
@@ -33,6 +34,9 @@ public sealed class Actions
                 case EdgeAction.None: return false;
                 case EdgeAction.Media: return _scrubber.Begin();
                 case EdgeAction.Apps: return _wheel.Open();
+                case EdgeAction.Keys:
+                    (_forward, _back) = (Combo.Parse(_edge.Forward), Combo.Parse(_edge.Back));
+                    return _forward.Length + _back.Length > 0; // nothing chosen yet
                 case EdgeAction.Brightness: _brightnessSide = side; _brightness.Begin(); break;
                 case EdgeAction.Volume: _overlay.ShowLevel(EdgeAction.Volume, side, _volume.Begin()); break;
                 case EdgeAction.AppVolume:
@@ -70,6 +74,7 @@ public sealed class Actions
                     break;
                 case EdgeAction.Apps: _wheel.Turn(delta); break;
                 case EdgeAction.Tabs: Repeat(Steps(delta, 0.10), [Native.Ctrl, Native.Tab], [Native.Ctrl, Native.Shift, Native.Tab]); break;
+                case EdgeAction.Keys: Repeat(Steps(delta, 0.10), _forward, _back); break;
                 case EdgeAction.Undo: Repeat(Steps(delta, 0.08), [Native.Ctrl, (byte)'Y'], [Native.Ctrl, (byte)'Z']); break;
             }
         }
@@ -84,7 +89,7 @@ public sealed class Actions
 
     public void Hold(Corner corner)
     {
-        switch (Settings.Current.CornerOf(corner))
+        switch (Settings.Active.CornerOf(corner))
         {
             case CornerAction.Draw: _pad.Open(); break;
             case CornerAction.Mute: Native.Press(Native.Mute); break;
@@ -94,6 +99,7 @@ public sealed class Actions
             case CornerAction.Screenshot: Native.Press(Native.Win, Native.Shift, (byte)'S'); break;
             case CornerAction.TaskView: Native.Press(Native.Win, Native.Tab); break;
             case CornerAction.ShowDesktop: Native.Press(Native.Win, (byte)'D'); break;
+            case CornerAction.Keys: Native.Press(Combo.Parse(Settings.Active.CornerKeys.GetValueOrDefault(corner))); break;
             case CornerAction.Lock: Native.LockWorkStation(); break;
         }
     }
@@ -118,6 +124,7 @@ public sealed class Actions
         [EdgeAction.None] = "Nothing", [EdgeAction.Volume] = "Volume", [EdgeAction.AppVolume] = "Volume of the app in front",
         [EdgeAction.Brightness] = "Brightness", [EdgeAction.Media] = "Skip through video or music", [EdgeAction.Scroll] = "Scroll",
         [EdgeAction.Zoom] = "Zoom", [EdgeAction.Apps] = "Switch open apps", [EdgeAction.Tabs] = "Switch tabs inside an app", [EdgeAction.Undo] = "Undo and redo",
+        [EdgeAction.Keys] = "Press my own keys",
     };
 
     public static readonly Dictionary<CornerAction, string> CornerNames = new()
@@ -125,6 +132,6 @@ public sealed class Actions
         [CornerAction.None] = "Nothing", [CornerAction.Draw] = "Draw a letter", [CornerAction.Mute] = "Mute",
         [CornerAction.PlayPause] = "Play or pause", [CornerAction.NextTrack] = "Next track", [CornerAction.PreviousTrack] = "Previous track",
         [CornerAction.Screenshot] = "Take a screenshot", [CornerAction.TaskView] = "Show all windows",
-        [CornerAction.ShowDesktop] = "Show the desktop", [CornerAction.Lock] = "Lock the computer",
+        [CornerAction.ShowDesktop] = "Show the desktop", [CornerAction.Lock] = "Lock the computer", [CornerAction.Keys] = "Press my own keys",
     };
 }

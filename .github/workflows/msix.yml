@@ -1,0 +1,24 @@
+# Builds the unsigned Microsoft Store packages. Nothing is submitted; see STORE.md.
+name: msix
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  msix:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - run: ./packaging/build.ps1
+        shell: pwsh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: EdgeRail-msix
+          path: out/*.msix
+          if-no-files-found: error

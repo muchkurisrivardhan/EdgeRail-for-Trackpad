@@ -9,19 +9,22 @@ public static class Look
 {
     public static bool Dark => Settings.Current.Theme switch
     {
-        LookTheme.Dark => true,
+        LookTheme.Dark or LookTheme.Contrast => true,
         LookTheme.Light => false,
         _ => Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "AppsUseLightTheme", 0) is not 1
     };
 
-    public static Color Back => Dark ? Color.FromArgb(32, 32, 32) : Color.FromArgb(249, 249, 249);
+    /// <summary>High contrast: white on solid black, with strong outlines.</summary>
+    public static bool Contrast => Settings.Current.Theme == LookTheme.Contrast;
+
+    public static Color Back => Contrast ? Color.Black : Dark ? Color.FromArgb(32, 32, 32) : Color.FromArgb(249, 249, 249);
     public static Color Fore => Dark ? Color.White : Color.FromArgb(28, 28, 28);
-    public static Color Dim => Dark ? Color.FromArgb(165, 165, 165) : Color.FromArgb(95, 95, 95);
-    public static Color Track => Dark ? Color.FromArgb(85, 85, 85) : Color.FromArgb(205, 205, 205);
+    public static Color Dim => Contrast ? Color.FromArgb(230, 230, 230) : Dark ? Color.FromArgb(165, 165, 165) : Color.FromArgb(95, 95, 95);
+    public static Color Track => Contrast ? Color.FromArgb(130, 130, 130) : Dark ? Color.FromArgb(85, 85, 85) : Color.FromArgb(205, 205, 205);
 
     public static Color For(EdgeAction action)
     {
-        if (Settings.Current.AccentColour)
+        if (Settings.Current.AccentColour && !Contrast)
         {
             var kind = Dark ? Windows.UI.ViewManagement.UIColorType.AccentLight2 : Windows.UI.ViewManagement.UIColorType.Accent;
             var c = new Windows.UI.ViewManagement.UISettings().GetColorValue(kind);
@@ -65,6 +68,10 @@ public abstract class FloatingForm : Form
         if (GetDpiForMonitor(MonitorFromPoint(at, 2), 0, out uint dpi, out _) == 0) DpiScale = dpi / 96f;
         return Screen.FromPoint(at).WorkingArea;
     }
+
+    /// <summary>The monitor's scale with the chosen size on top, kept small enough to fit. A size below 100% shrinks only the level display.</summary>
+    protected float ScaleToFit(Rectangle area, float width, float height) =>
+        Math.Min(DpiScale * Math.Max(1, (float)Settings.Current.OverlaySize), Math.Min(area.Width / width, area.Height / height) * 0.96f);
 
     /// <summary>True for a form that draws its own shape and transparency.</summary>
     protected virtual bool PerPixel => false;

@@ -5,8 +5,9 @@ namespace EdgeRail;
 /// <summary>The drawing canvas: the whole trackpad maps onto it, and a finished letter opens its app.</summary>
 public sealed class LetterPad : FloatingForm
 {
-    const long IdleMs = 4000;    // closes by itself if nothing is drawn
-    const long LimitMs = 12000;  // the cursor is held while open, so never stay longer than this
+    // The cursor is held while it is open, so it closes by itself: 4 s with nothing drawn, 12 s in all, longer if the wheel waits longer.
+    static double IdleMs => Settings.Current.WaitMs * 0.4;
+    static double LimitMs => Settings.Current.WaitMs * 1.2;
     const long ResultMs = 700;
 
     enum State { Closed, WaitLift, Ready, Result }
@@ -18,6 +19,7 @@ public sealed class LetterPad : FloatingForm
     bool _down;
     long _opened, _lastTouch;
     string _message = "";
+    float _scale = 1;
 
     public LetterPad() => _timer.Tick += (_, _) => Tick();
 
@@ -33,7 +35,7 @@ public sealed class LetterPad : FloatingForm
         _strokes.Clear();
         (_down, _message, _opened, _lastTouch, _state) = (false, "Draw a letter", Now, Now, State.WaitLift);
         var area = UseCursorMonitor();
-        float s = DpiScale;
+        float s = _scale = ScaleToFit(area, 480, 360);
         Size = new Size((int)(480 * s), (int)(360 * s));
         Location = new Point(area.X + (area.Width - Width) / 2, area.Y + (area.Height - Height) / 2);
         Show();
@@ -91,7 +93,7 @@ public sealed class LetterPad : FloatingForm
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
-        float s = DpiScale;
+        float s = _scale;
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
         Write(g, _message, "Segoe UI Semibold", 18 * s, Look.Fore, new(0, 8 * s, Width, 36 * s));
