@@ -22,14 +22,14 @@
     IgnorableNamespaces="uap desktop rescap">
 
   <Identity
-      Name="PLACEHOLDER-PACKAGE-IDENTITY-NAME"
-      Publisher="CN=PLACEHOLDER-PUBLISHER-ID"
+      Name="EdgeRailforTrackpad.EdgeRailforTrackpad"
+      Publisher="CN=8933A6EC-060D-48C0-9B06-B691D90DC027"
       Version="1.0.0.0"
       ProcessorArchitecture="x64" />
 
   <Properties>
     <DisplayName>EdgeRail for Trackpad</DisplayName>
-    <PublisherDisplayName>PLACEHOLDER-PUBLISHER-DISPLAY-NAME</PublisherDisplayName>
+    <PublisherDisplayName>EdgeRailforTrackpad</PublisherDisplayName>
     <Logo>Images\StoreLogo.png</Logo>
   </Properties>
 
