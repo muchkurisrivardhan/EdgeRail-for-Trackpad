@@ -19,6 +19,9 @@ Nothing here is submitted for you.
 1. Raise `<Version>` in `EdgeRail.csproj`. The Store only takes a higher number than last time.
 2. Run `packaging\build.ps1` (needs the .NET 10 SDK and the Windows SDK), or run "msix" under Actions on GitHub.
 3. Upload both `.msix` files, x64 and arm64, under Packages. They are unsigned on purpose.
+   If a package stops at "Error", "Paused" or "null Bytes", the upload broke off and the package was never checked, so a new version will not help.
+   Security software such as NordVPN Threat Protection can alter downloaded files while they upload. Use files from `build.ps1`, or run
+   `Unblock-File` on downloaded ones and pause that software. Then delete the stuck entries and upload one file at a time.
 4. Submit, and wait for Microsoft's review.
 
 ## What the forms ask
